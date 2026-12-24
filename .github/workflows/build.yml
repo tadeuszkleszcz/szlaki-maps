@@ -1,0 +1,48 @@
+# Builds maps.pack from current OpenStreetMap data and publishes it. The Szlaki Watch apps look at the latest release.
+name: Build maps
+on:
+  schedule: [{ cron: '0 3 2 * *' }]
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Make room on the disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - run: pip install osmium numpy pillow
+      - name: Download and check map data
+        run: |
+          for c in poland czech_republic slovakia; do
+            curl -sSfL --retry 5 -O https://download.openstreetmap.fr/extracts/europe/$c.osm.pbf
+            test "$(curl -sSfL https://download.openstreetmap.fr/extracts/europe/$c.osm.pbf.md5 | cut -d' ' -f1)" = "$(md5sum $c.osm.pbf | cut -d' ' -f1)"
+          done
+          curl -sSfL https://download.openstreetmap.fr/extracts/europe/poland.state.txt | grep -oP 'timestamp=\K\d{4}-\d\d-\d\d' > version
+          curl -sSfL --retry 5 -O https://github.com/onthegomap/planetiler/releases/download/v0.11.2/planetiler.jar
+      - name: Trails
+        run: |
+          for c in poland czech_republic slovakia; do python extract.py $c.osm.pbf $c.pickle; done
+          python build_pack.py trails dem poland.pickle czech_republic.pickle slovakia.pickle
+          rm -rf dem *.pickle czech_republic.osm.pbf
+      - name: Map
+        run: |
+          for c in slovakia poland; do
+            java -Xmx7g -jar planetiler.jar --osm-path=$c.osm.pbf --download --output=$c.mbtiles --force --maxzoom=14 --languages=pl --simplify-tolerance=0.5 --min-feature-size=2 \
+              --only-layers=landcover,landuse,water,waterway,water_name,transportation,place,boundary
+          done
+          python build_map.py maps.pack trails cache "$(cat version)" poland.mbtiles slovakia.mbtiles
+      - name: Publish
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          v=$(cat version)
+          # A pack that shrank a lot means something went wrong upstream.
+          test $(stat -c %s maps.pack) -gt 250000000
+          python make_latest.py maps.pack "$v" "https://github.com/$GITHUB_REPOSITORY/releases/download/$v/maps.pack"
+          cp LICENSE LICENSE-ODbL.txt
+          gh release create "$v" maps.pack latest.json LICENSE-ODbL.txt OFL.txt --title "Maps $v" --notes "OpenStreetMap data of $v. © OpenStreetMap contributors (ODbL), © OpenMapTiles. All credits and licences: see README." --latest
