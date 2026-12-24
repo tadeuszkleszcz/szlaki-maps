@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '21' }
+        with: { distribution: temurin, java-version: '25' }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - name: Make room on the disk
@@ -41,6 +41,8 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           v=$(cat version)
+          # Nothing newer upstream since the last build.
+          if gh release view "$v" > /dev/null 2>&1; then echo "Maps $v are already published"; exit 0; fi
           # A pack that shrank a lot means something went wrong upstream.
           test $(stat -c %s maps.pack) -gt 250000000
           python make_latest.py maps.pack "$v" "https://github.com/$GITHUB_REPOSITORY/releases/download/$v/maps.pack"
